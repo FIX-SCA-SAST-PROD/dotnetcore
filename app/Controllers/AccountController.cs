@@ -36,7 +36,7 @@ namespace Verademo.Controllers
         [HttpGet, ActionName("Login")]
         public ActionResult GetLogin(string ReturnUrl = "")
         {
-            logger.Info("Login page visited: " + ReturnUrl);
+            logger.Info("Login page visited: " + WebUtility.UrlEncode(ReturnUrl));
 
             if (IsUserLoggedIn())
             {
@@ -62,22 +62,21 @@ namespace Verademo.Controllers
             var deserializedUser = (CustomSerializeModel)JsonConvert.DeserializeObject<object>(Encoding.UTF8.GetString(unencodedUserDetails), new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.All });
             /* END BAD CODE */
 
-            logger.Info("User details were retrieved for user: " + deserializedUser.UserName);
+            logger.Info("User details were retrieved for user: " + WebUtility.UrlEncode(deserializedUser.UserName));
 
             HttpContext.Session.SetString("username", deserializedUser.UserName);
 
             //if (Url.IsLocalUrl(ReturnUrl))  
-            if (string.IsNullOrEmpty(ReturnUrl))
+            if (string.IsNullOrEmpty(ReturnUrl) || !Url.IsLocalUrl(ReturnUrl))
             {
                 return RedirectToAction("Feed", "Blab");
             }
 
-            /* START BAD CODE */
             return Redirect(ReturnUrl);
-            /* END BAD CODE */
         }
 
         [HttpPost, ActionName("Login")]
+        [ValidateAntiForgeryToken]
         public ActionResult PostLogin(LoginView loginViewModel, string ReturnUrl = "")
         {
             try
@@ -110,14 +109,12 @@ namespace Verademo.Controllers
                         });
                     }
 
-                    if (string.IsNullOrEmpty(ReturnUrl))
+                    if (string.IsNullOrEmpty(ReturnUrl) || !Url.IsLocalUrl(ReturnUrl))
                     {
                         return RedirectToAction("Feed", "Blab");
                     }
 
-                    /* START BAD CODE */
                     return Redirect(ReturnUrl);
-                    /* END BAD CODE */
                 }
             }
             catch (Exception ex)
@@ -169,6 +166,7 @@ namespace Verademo.Controllers
         }
 
         [HttpPost, ActionName("Profile")]
+        [ValidateAntiForgeryToken]
         public ActionResult PostProfile(string realName, string blabName, string userName, IFormFile file)
         {
             logger.Info("Entering PostProfile");
@@ -225,18 +223,24 @@ namespace Verademo.Controllers
             if (file != null &&  file.Length > 0) 
             {
                 // Get old image name, if any, to delete
-                var oldImage = imageDir + userName + ".png";
+                var oldImage = Path.Combine(imageDir, userName + ".png");
                 
-                if (System.IO.File.Exists(oldImage))
+                var canonicalOldImage = Path.GetFullPath(oldImage);
+                var canonicalImageDir = Path.GetFullPath(imageDir);
+                if (!canonicalOldImage.StartsWith(canonicalImageDir))
                 {
-                    System.IO.File.Delete(oldImage);
+                    throw new ArgumentException("Invalid file path");
+                }
+                if (System.IO.File.Exists(canonicalOldImage))
+                {
+                    System.IO.File.Delete(canonicalOldImage);
                 }
 		
                 var extension = Path.GetExtension(file.FileName).ToLower();
                 var newFilename = Path.Combine(imageDir, userName);
                 newFilename += extension;
 
-                logger.Info("Saving new profile image: " + newFilename);
+                logger.Info("Saving new profile image: " + WebUtility.UrlEncode(newFilename));
 
                 //@AF:TODO
                 //file.SaveAs(newFilename);
@@ -251,7 +255,7 @@ namespace Verademo.Controllers
             var respTemplate = "{{\"values\": {{\"username\": \"{0}\", \"realName\": \"{1}\", \"blabName\": \"{2}\"}}, \"message\": \"<script>alert('"+ msg + "');</script>\"}}";
 
             // JSON doesn't like single backslashes so escape them?
-            return Content(string.Format(respTemplate, userName.ToLower().Replace("\\", "\\\\"), realName.Replace("\\", "\\\\"), blabName.Replace("\\", "\\\\")), "application/json");
+            return Content(string.Format(respTemplate, WebUtility.HtmlEncode(userName.ToLower().Replace("\\", "\\\\")), WebUtility.HtmlEncode(realName.Replace("\\", "\\\\")), WebUtility.HtmlEncode(blabName.Replace("\\", "\\\\"))), "application/json");
 
             /* END BAD CODE */
         }
@@ -260,7 +264,7 @@ namespace Verademo.Controllers
         [AllowAnonymous]
         public ActionResult GetPasswordHint(string userName)
         {
-            logger.Info("Entering password-hint with username: " + userName);
+            logger.Info("Entering password-hint with username: " + WebUtility.UrlEncode(userName));
 
             if (string.IsNullOrEmpty(userName))
             {
@@ -327,12 +331,19 @@ namespace Verademo.Controllers
             }
 
             var imageDir = Path.Combine(_environment.WebRootPath, "images");
-            var oldFilename = Path.Combine(imageDir, oldUsername) + ".png";
-            var newFilename = Path.Combine(imageDir, newUsername) + ".png";
+            var oldFilename = Path.Combine(imageDir, oldUsername + ".png");
+            var newFilename = Path.Combine(imageDir, newUsername + ".png");
 
-            if (System.IO.File.Exists(oldFilename))
+            var canonicalOldFilename = Path.GetFullPath(oldFilename);
+            var canonicalNewFilename = Path.GetFullPath(newFilename);
+            var canonicalImageDir = Path.GetFullPath(imageDir);
+            if (!canonicalOldFilename.StartsWith(canonicalImageDir) || !canonicalNewFilename.StartsWith(canonicalImageDir))
             {
-                System.IO.File.Move(oldFilename, newFilename);
+                throw new ArgumentException("Invalid file path");
+            }
+            if (System.IO.File.Exists(canonicalOldFilename))
+            {
+                System.IO.File.Move(canonicalOldFilename, canonicalNewFilename);
             }
 
             return true;
@@ -359,12 +370,13 @@ namespace Verademo.Controllers
 
         private void PopulateProfileViewModel(DbConnection connect, string username, ProfileViewModel viewModel)
         {
-            string sqlMyProfile = "SELECT username, real_name, blab_name, is_admin FROM users WHERE username = '" + username + "'";
+            string sqlMyProfile = "SELECT username, real_name, blab_name, is_admin FROM users WHERE username = @username";
             logger.Info(sqlMyProfile);
 
             using (var eventsCommand = connect.CreateCommand())
             {
                 eventsCommand.CommandText = sqlMyProfile;
+                eventsCommand.Parameters.Add(new SqlParameter {ParameterName = "@username", Value = username});
                 using (var userProfile = eventsCommand.ExecuteReader())
                 {
                     if (userProfile.Read())
@@ -389,11 +401,18 @@ namespace Verademo.Controllers
                 return RedirectToLogin(Request.QueryString.Value);
             }
 
-            var imagePath = Path.Combine(_environment.WebRootPath, "images", image);
+            var imageDir = Path.Combine(_environment.WebRootPath, "images");
+            var imagePath = Path.Combine(imageDir, image);
+            var canonicalImagePath = Path.GetFullPath(imagePath);
+            var canonicalImageDir = Path.GetFullPath(imageDir);
+            if (!canonicalImagePath.StartsWith(canonicalImageDir))
+            {
+                throw new ArgumentException("Invalid file path");
+            }
 
-            logger.Info("Fetching profile image: " + imagePath);
+            logger.Info("Fetching profile image: " + WebUtility.UrlEncode(canonicalImagePath));
 
-            return PhysicalFile(imagePath, System.Net.Mime.MediaTypeNames.Application.Octet);
+            return PhysicalFile(canonicalImagePath, System.Net.Mime.MediaTypeNames.Application.Octet);
         }
 
         [HttpGet, ActionName("Register")]
@@ -405,9 +424,10 @@ namespace Verademo.Controllers
         }
         
         [HttpPost, ActionName("Register")]
+        [ValidateAntiForgeryToken]
         public ActionResult PostRegister (string username)
         {
-            logger.Info("PostRegister processRegister");
+            logger.Info("PostRegister processRegister: " + WebUtility.UrlEncode(username));
             var registerViewModel = new RegisterViewModel();
 
             HttpContext.Session.SetString("username", username);
@@ -447,15 +467,14 @@ namespace Verademo.Controllers
 
         private List<string> RetrieveMyEvents(DbConnection connect, string username)
         {
-            // START BAD CODE
-            var sqlMyEvents = "select event from users_history where blabber='" + 
-                              username + "' ORDER BY eventid DESC; ";
+            var sqlMyEvents = "select event from users_history where blabber=@username ORDER BY eventid DESC";
             logger.Info(sqlMyEvents);
             
             var myEvents = new List<string>();
             using (var eventsCommand = connect.CreateCommand())
             {
                 eventsCommand.CommandText = sqlMyEvents;
+                eventsCommand.Parameters.Add(new SqlParameter {ParameterName = "@username", Value = username});
                 using (var userHistoryResult = eventsCommand.ExecuteReader())
                 {
                     while (userHistoryResult.Read())
@@ -464,8 +483,6 @@ namespace Verademo.Controllers
                     }
                 }
             }
-
-            // END BAD CODE
 
             return myEvents;
         }
@@ -510,6 +527,7 @@ namespace Verademo.Controllers
         }
 
         [HttpPost, ActionName("RegisterFinish")]
+        [ValidateAntiForgeryToken]
         public ActionResult PostRegisterFinish(Verademo.Models.User user, string cpassword)
         {
             if (user.Password != cpassword)
@@ -537,7 +555,16 @@ namespace Verademo.Controllers
             var imageDir = Path.Combine(_environment.WebRootPath, "images");
             try
             {
-                System.IO.File.Copy(Path.Combine(imageDir, "default_profile.png"), Path.Combine(imageDir, user.UserName) + ".png");
+                var sourcePath = Path.Combine(imageDir, "default_profile.png");
+                var destPath = Path.Combine(imageDir, user.UserName + ".png");
+                var canonicalSourcePath = Path.GetFullPath(sourcePath);
+                var canonicalDestPath = Path.GetFullPath(destPath);
+                var canonicalImageDir = Path.GetFullPath(imageDir);
+                if (!canonicalSourcePath.StartsWith(canonicalImageDir) || !canonicalDestPath.StartsWith(canonicalImageDir))
+                {
+                    throw new ArgumentException("Invalid file path");
+                }
+                System.IO.File.Copy(canonicalSourcePath, canonicalDestPath);
             }
             catch (Exception ex)
             {
